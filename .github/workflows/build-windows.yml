@@ -2,7 +2,7 @@ name: ci-windows
 
 # Build Windows di runner repo publik ini; source di-checkout saat run dari repo
 # privat tujuan memakai SOURCE_PAT (read-only), hasil hanya ke draft release
-# staging di repo releases memakai RELEASE_PAT. Tanpa artifact store Actions.
+# staging di repo build ini memakai GITHUB_TOKEN. Tanpa artifact store Actions.
 # Pola draft create-kosong lalu upload meniru draft workflow sesi sebelumnya;
 # langkah build meniru workflow source Windows (fork/censored untuk core,
 # fork/mac-uncensored untuk plus, termasuk zip + integrity check khusus plus).
@@ -43,7 +43,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 180
     permissions:
-      contents: read
+      contents: write
     steps:
       - name: Resolve lane
         shell: bash
@@ -203,17 +203,17 @@ jobs:
         working-directory: src/packages/desktop/dist
         env:
           GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
-          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="staging-win-${{ inputs.lane }}-${{ inputs.version }}-r${{ github.run_number }}"
           grep -qx "version: ${OPENCODE_VERSION}" latest.yml || { echo "latest.yml is not ${OPENCODE_VERSION}:"; cat latest.yml; exit 1; }
-          gh release create "$TAG" -R Groxzzl/opencode-r-releases --draft --title "build staging windows ${{ inputs.lane }} ${{ inputs.version }}" --notes ""
-          gh release upload "$TAG" -R Groxzzl/opencode-r-releases --clobber \
+          gh release create "$TAG" -R ${{ github.repository }} --draft --title "build staging windows ${{ inputs.lane }} ${{ inputs.version }}" --notes ""
+          gh release upload "$TAG" -R ${{ github.repository }} --clobber \
             "Opencode-R-win-x64-${OPENCODE_VERSION}.exe" \
             "Opencode-R-win-x64-${OPENCODE_VERSION}.exe.blockmap" \
             "Opencode-R-win-x64-${OPENCODE_VERSION}.exe.sha256"
           if [ -f "Opencode-R-win-x64-${OPENCODE_VERSION}.zip" ]; then
-            gh release upload "$TAG" -R Groxzzl/opencode-r-releases --clobber \
+            gh release upload "$TAG" -R ${{ github.repository }} --clobber \
               "Opencode-R-win-x64-${OPENCODE_VERSION}.zip" \
               "Opencode-R-win-x64-${OPENCODE_VERSION}.zip.sha256"
           fi
@@ -224,7 +224,7 @@ jobs:
         working-directory: src/packages/desktop/dist
         env:
           GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
-          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="staging-win-${{ inputs.lane }}-${{ inputs.version }}-r${{ github.run_number }}"
-          gh release upload "$TAG" -R Groxzzl/opencode-r-releases --clobber latest.yml
+          gh release upload "$TAG" -R ${{ github.repository }} --clobber latest.yml

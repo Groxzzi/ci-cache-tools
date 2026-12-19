@@ -2,7 +2,7 @@ name: ci-macos
 
 # Build macOS di runner repo publik ini; source di-checkout saat run dari repo
 # privat tujuan memakai SOURCE_PAT (read-only), hasil hanya ke draft release
-# staging per-arch di repo releases memakai RELEASE_PAT. Tanpa artifact store
+# staging per-arch di repo build ini memakai GITHUB_TOKEN. Tanpa artifact store
 # Actions, tanpa publish exp/direct apa pun dari workflow ini.
 # Langkah build meniru workflow source macOS (fork/mac untuk core,
 # fork/mac-uncensored untuk plus).
@@ -42,7 +42,7 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 180
     permissions:
-      contents: read
+      contents: write
     steps:
       - name: Resolve lane
         shell: bash
@@ -216,11 +216,11 @@ jobs:
         working-directory: src/packages/desktop
         env:
           GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
-          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="staging-mac-x64-${{ inputs.lane }}-${{ inputs.version }}-r${{ github.run_number }}"
-          gh release create "$TAG" -R Groxzzl/opencode-r-releases --draft --title "build staging macos x64 ${{ inputs.lane }} ${{ inputs.version }}" --notes ""
-          gh release upload "$TAG" -R Groxzzl/opencode-r-releases --clobber \
+          gh release create "$TAG" -R ${{ github.repository }} --draft --title "build staging macos x64 ${{ inputs.lane }} ${{ inputs.version }}" --notes ""
+          gh release upload "$TAG" -R ${{ github.repository }} --clobber \
             "dist/Opencode-R-mac-x64-${OPENCODE_VERSION}.dmg" \
             "dist/Opencode-R-mac-x64-${OPENCODE_VERSION}.dmg.sha256"
 
@@ -228,7 +228,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 180
     permissions:
-      contents: read
+      contents: write
     steps:
       - name: Resolve lane
         shell: bash
@@ -400,10 +400,10 @@ jobs:
         working-directory: src/packages/desktop
         env:
           GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
-          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="staging-mac-arm64-${{ inputs.lane }}-${{ inputs.version }}-r${{ github.run_number }}"
-          gh release create "$TAG" -R Groxzzl/opencode-r-releases --draft --title "build staging macos arm64 ${{ inputs.lane }} ${{ inputs.version }}" --notes ""
-          gh release upload "$TAG" -R Groxzzl/opencode-r-releases --clobber \
+          gh release create "$TAG" -R ${{ github.repository }} --draft --title "build staging macos arm64 ${{ inputs.lane }} ${{ inputs.version }}" --notes ""
+          gh release upload "$TAG" -R ${{ github.repository }} --clobber \
             "dist/Opencode-R-mac-arm64-${OPENCODE_VERSION}.dmg" \
             "dist/Opencode-R-mac-arm64-${OPENCODE_VERSION}.dmg.sha256"

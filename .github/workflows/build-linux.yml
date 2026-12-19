@@ -2,7 +2,7 @@ name: ci-linux
 
 # Build Linux di runner repo publik ini; source di-checkout saat run dari repo
 # privat tujuan memakai SOURCE_PAT (read-only), hasil hanya ke draft release
-# staging di repo releases memakai RELEASE_PAT. Tanpa artifact store Actions.
+# staging di repo build ini memakai GITHUB_TOKEN. Tanpa artifact store Actions.
 # Langkah build meniru workflow source Linux (branch wallpaper-win; config
 # desktop di branch itu menghasilkan AppImage + deb).
 
@@ -42,7 +42,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     permissions:
-      contents: read
+      contents: write
     steps:
       - name: Resolve lane
         shell: bash
@@ -170,11 +170,11 @@ jobs:
         working-directory: src/packages/desktop/dist
         env:
           GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
-          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="staging-linux-${{ inputs.lane }}-${{ inputs.version }}-r${{ github.run_number }}"
-          gh release create "$TAG" -R Groxzzl/opencode-r-releases --draft --title "build staging linux ${{ inputs.lane }} ${{ inputs.version }}" --notes ""
-          gh release upload "$TAG" -R Groxzzl/opencode-r-releases --clobber \
+          gh release create "$TAG" -R ${{ github.repository }} --draft --title "build staging linux ${{ inputs.lane }} ${{ inputs.version }}" --notes ""
+          gh release upload "$TAG" -R ${{ github.repository }} --clobber \
             Opencode-R-linux-x86_64.AppImage \
             Opencode-R-linux-amd64.deb \
             Opencode-R-linux.sha256
@@ -183,7 +183,7 @@ jobs:
         working-directory: src/packages/desktop/dist
         env:
           GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
-          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="staging-linux-${{ inputs.lane }}-${{ inputs.version }}-r${{ github.run_number }}"
-          gh release upload "$TAG" -R Groxzzl/opencode-r-releases --clobber latest-linux.yml
+          gh release upload "$TAG" -R ${{ github.repository }} --clobber latest-linux.yml
