@@ -225,7 +225,7 @@ jobs:
             "dist/Opencode-R-mac-x64-${OPENCODE_VERSION}.dmg.sha256"
 
   mac-arm64:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 180
     permissions:
       contents: write
