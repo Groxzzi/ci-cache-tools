@@ -83,17 +83,17 @@ Pilih salah satu cara (file lokal sudah disiapkan agent; belum ada yang di-push)
 3. Commit langsung ke branch utama.
 
 (ii) Terminal:
+Staging sudah `git init` + ter-commit lokal (commit
+`85ae193ea03cb7577c3ac226495b154690a13e3f`, pesan
+`ci: build workflows windows/macos/linux (draft staging)`); tinggal push:
 ```powershell
-cd E:\opencode-build-repo
-git init -b main
-git add .
-git commit -m ci
-git remote add origin https://github.com/<AKUNBARU>/<repo-samaran>.git
-git push -u origin main
+cd E:\opencode-build-repo; git remote add origin https://github.com/<AKUNBARU>/<repo-samaran>.git; git push -u origin main
 ```
-Login browser akun baru bila diminta. Catatan: `git add .` di atas juga akan ikut
-meng-commit `INSTRUCTIONS-OWNER.md`; bila tidak ingin file itu ikut ter-push, ganti
-baris itu dengan `git add .github README.md`.
+Login browser akun baru bila diminta. Catatan: commit lokal itu juga meng-commit
+`INSTRUCTIONS-OWNER.md`; bila tidak ingin file itu ikut ter-push, hapus dari index
+(`git rm --cached INSTRUCTIONS-OWNER.md`) lalu commit ulang sebelum push.
+Sesudah trial, verifikasi draft + checksum memakai `VERIFY-TRIAL.ps1` di folder ini
+(dipakai agent/owner, contoh: `.\VERIFY-TRIAL.ps1 -RepoSlug <AKUNBARU>/<repo-samaran>`).
 
 ### g. Trial PERTAMA yang aman
 1. Tab Actions repo baru → workflow Windows (`build-windows.yml`, tampil sebagai
