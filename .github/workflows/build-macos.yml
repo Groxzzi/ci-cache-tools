@@ -71,6 +71,7 @@ jobs:
           fi
 
       - name: Check out private source
+        id: src
         uses: actions/checkout@v4
         with:
           repository: Groxzzl/opencode-r
@@ -91,20 +92,27 @@ jobs:
 
       - name: Install dependencies
         working-directory: src
+        env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
         run: bun install --frozen-lockfile
 
       - name: Test desktop packaging contracts
         working-directory: src/packages/desktop
+        env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
         run: bun test electron-builder.config.test.ts electron.vite.config.test.ts src/main/license/retry.test.ts
 
       # Tor deferred on macOS: electron-builder stages resources/tor as extraResources, so the
       # (gitignored) directory only has to exist. Do not run fetch-tor.ts here.
       - name: Placeholder Tor directory
+        env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
         run: mkdir -p src/packages/desktop/resources/tor
 
       - name: Build CLI
         working-directory: src/packages/cli
         env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
           OPENCODE_TARGET: darwin-x64-baseline
           OPENCODE_VERSION: ${{ inputs.version || '2.5.8' }}
           BUN_COMPILE_RELEASE: bun-v1.4.4
@@ -118,6 +126,7 @@ jobs:
       - name: Build desktop
         working-directory: src/packages/desktop
         env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
           OPENCODE_TARGET: darwin-x64
           OPENCODE_R_EDITION: ${{ env.EDITION }}
           OPENCODE_R_TOKEN_EDITION: ${{ env.TOKEN_EDITION }}
@@ -125,11 +134,14 @@ jobs:
         run: bun run build
 
       - name: Record bundled CLI hash (pre-packaging)
+        env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
         run: echo "PRE_CLI_SHA=$(shasum -a 256 src/packages/desktop/resources/opencode-cli | awk '{print $1}')" >> "$GITHUB_ENV"
 
       - name: Package DMG
         working-directory: src/packages/desktop
         env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
           OPENCODE_TARGET: darwin-x64
           GH_TOKEN: ${{ github.token }}
           OPENCODE_R_UPDATE_URL: ${{ vars.OPENCODE_R_UPDATE_URL }}
@@ -140,6 +152,8 @@ jobs:
 
       - name: Verify signature and architecture
         working-directory: src/packages/desktop
+        env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
         run: |
           ls -la dist
           APP=$(find dist -maxdepth 2 -name "*.app" -type d -print -quit)
@@ -187,6 +201,8 @@ jobs:
 
       - name: Checksum
         working-directory: src/packages/desktop
+        env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
         run: |
           ls -la "dist/Opencode-R-mac-x64-${OPENCODE_VERSION}.dmg"
           (cd dist && shasum -a 256 "Opencode-R-mac-x64-${OPENCODE_VERSION}.dmg") > "dist/Opencode-R-mac-x64-${OPENCODE_VERSION}.dmg.sha256"
@@ -195,6 +211,7 @@ jobs:
       - name: Create draft staging release and upload DMG
         working-directory: src/packages/desktop
         env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
           GH_TOKEN: ${{ secrets.RELEASE_PAT }}
         run: |
           TAG="staging-mac-x64-${{ inputs.lane }}-${{ inputs.version }}-r${{ github.run_number }}"
@@ -236,6 +253,7 @@ jobs:
           fi
 
       - name: Check out private source
+        id: src
         uses: actions/checkout@v4
         with:
           repository: Groxzzl/opencode-r
@@ -256,18 +274,25 @@ jobs:
 
       - name: Install dependencies
         working-directory: src
+        env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
         run: bun install --frozen-lockfile
 
       - name: Test desktop packaging contracts
         working-directory: src/packages/desktop
+        env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
         run: bun test electron-builder.config.test.ts electron.vite.config.test.ts src/main/license/retry.test.ts
 
       - name: Placeholder Tor directory
+        env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
         run: mkdir -p src/packages/desktop/resources/tor
 
       - name: Build CLI
         working-directory: src/packages/cli
         env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
           OPENCODE_TARGET: darwin-arm64
           OPENCODE_VERSION: ${{ inputs.version || '2.5.8' }}
           BUN_COMPILE_RELEASE: bun-v1.4.4
@@ -281,6 +306,7 @@ jobs:
       - name: Build desktop
         working-directory: src/packages/desktop
         env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
           OPENCODE_TARGET: darwin-arm64
           OPENCODE_R_EDITION: ${{ env.EDITION }}
           OPENCODE_R_TOKEN_EDITION: ${{ env.TOKEN_EDITION }}
@@ -288,11 +314,14 @@ jobs:
         run: bun run build
 
       - name: Record bundled CLI hash (pre-packaging)
+        env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
         run: echo "PRE_CLI_SHA=$(shasum -a 256 src/packages/desktop/resources/opencode-cli | awk '{print $1}')" >> "$GITHUB_ENV"
 
       - name: Package DMG
         working-directory: src/packages/desktop
         env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
           OPENCODE_TARGET: darwin-arm64
           GH_TOKEN: ${{ github.token }}
           OPENCODE_R_UPDATE_URL: ${{ vars.OPENCODE_R_UPDATE_URL }}
@@ -303,6 +332,8 @@ jobs:
 
       - name: Verify signature and architecture
         working-directory: src/packages/desktop
+        env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
         run: |
           ls -la dist
           APP=$(find dist -maxdepth 2 -name "*.app" -type d -print -quit)
@@ -350,6 +381,8 @@ jobs:
 
       - name: Checksum
         working-directory: src/packages/desktop
+        env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
         run: |
           ls -la "dist/Opencode-R-mac-arm64-${OPENCODE_VERSION}.dmg"
           (cd dist && shasum -a 256 "Opencode-R-mac-arm64-${OPENCODE_VERSION}.dmg") > "dist/Opencode-R-mac-arm64-${OPENCODE_VERSION}.dmg.sha256"
@@ -358,6 +391,7 @@ jobs:
       - name: Create draft staging release and upload DMG
         working-directory: src/packages/desktop
         env:
+          GITHUB_SHA: ${{ steps.src.outputs.sha }}
           GH_TOKEN: ${{ secrets.RELEASE_PAT }}
         run: |
           TAG="staging-mac-arm64-${{ inputs.lane }}-${{ inputs.version }}-r${{ github.run_number }}"
