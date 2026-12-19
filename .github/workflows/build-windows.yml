@@ -82,6 +82,10 @@ jobs:
           token: ${{ secrets.SOURCE_PAT }}
           persist-credentials: false
           path: src
+      - name: Resolve source SHA
+        id: srcsha
+        shell: bash
+        run: echo "sha=$(git -C src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
@@ -96,25 +100,25 @@ jobs:
       - name: Install dependencies
         working-directory: src
         env:
-          GITHUB_SHA: ${{ steps.src.outputs.sha }}
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
         run: bun install --frozen-lockfile
 
       - name: Test desktop packaging contracts
         working-directory: src/packages/desktop
         env:
-          GITHUB_SHA: ${{ steps.src.outputs.sha }}
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
         run: bun test electron-builder.config.test.ts electron.vite.config.test.ts src/main/license/retry.test.ts
 
       - name: Stage portable Tor
         working-directory: src/packages/desktop
         env:
-          GITHUB_SHA: ${{ steps.src.outputs.sha }}
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
         run: bun ./script/fetch-tor.ts
 
       - name: Build CLI
         working-directory: src/packages/cli
         env:
-          GITHUB_SHA: ${{ steps.src.outputs.sha }}
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
           OPENCODE_TARGET: windows-x64-baseline
           BUN_COMPILE_RELEASE: bun-v1.4.4
           GH_TOKEN: ${{ github.token }}
@@ -127,7 +131,7 @@ jobs:
       - name: Build desktop
         working-directory: src/packages/desktop
         env:
-          GITHUB_SHA: ${{ steps.src.outputs.sha }}
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
           OPENCODE_TARGET: windows-x64
           OPENCODE_R_EDITION: ${{ env.EDITION }}
           OPENCODE_R_TOKEN_EDITION: ${{ env.TOKEN_EDITION }}
@@ -138,7 +142,7 @@ jobs:
       - name: Package installer
         working-directory: src/packages/desktop
         env:
-          GITHUB_SHA: ${{ steps.src.outputs.sha }}
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
           OPENCODE_TARGET: windows-x64
           GH_TOKEN: ${{ github.token }}
           OPENCODE_R_UPDATE_URL: ${{ vars.OPENCODE_R_UPDATE_URL }}
@@ -155,13 +159,13 @@ jobs:
       - name: Verify hardening
         working-directory: src/packages/desktop
         env:
-          GITHUB_SHA: ${{ steps.src.outputs.sha }}
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
         run: bun ./script/verify-hardening.ts dist/win-unpacked
 
       - name: Checksum
         working-directory: src/packages/desktop/dist
         env:
-          GITHUB_SHA: ${{ steps.src.outputs.sha }}
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
         run: |
           ls -la "Opencode-R-win-x64-${OPENCODE_VERSION}.exe"
           sha256sum "Opencode-R-win-x64-${OPENCODE_VERSION}.exe" | tee "Opencode-R-win-x64-${OPENCODE_VERSION}.exe.sha256"
@@ -174,7 +178,7 @@ jobs:
         working-directory: src/packages/desktop/dist
         shell: pwsh
         env:
-          GITHUB_SHA: ${{ steps.src.outputs.sha }}
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
         run: |
           $exe = "Opencode-R-win-x64-${env:OPENCODE_VERSION}.exe"
           $sum = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
@@ -198,7 +202,7 @@ jobs:
       - name: Create draft staging release and upload installer
         working-directory: src/packages/desktop/dist
         env:
-          GITHUB_SHA: ${{ steps.src.outputs.sha }}
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
           GH_TOKEN: ${{ secrets.RELEASE_PAT }}
         run: |
           TAG="staging-win-${{ inputs.lane }}-${{ inputs.version }}-r${{ github.run_number }}"
@@ -219,7 +223,7 @@ jobs:
       - name: Upload latest manifest last
         working-directory: src/packages/desktop/dist
         env:
-          GITHUB_SHA: ${{ steps.src.outputs.sha }}
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
           GH_TOKEN: ${{ secrets.RELEASE_PAT }}
         run: |
           TAG="staging-win-${{ inputs.lane }}-${{ inputs.version }}-r${{ github.run_number }}"
