@@ -107,7 +107,7 @@ jobs:
         working-directory: src/packages/desktop
         env:
           GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
-        run: bun test electron-builder.config.test.ts electron.vite.config.test.ts src/main/license/retry.test.ts
+        run: GITHUB_SHA=HEAD bun test electron-builder.config.test.ts electron.vite.config.test.ts src/main/license/retry.test.ts
 
       - name: Stage portable Tor
         working-directory: src/packages/desktop
