@@ -1,0 +1,367 @@
+name: ci-macos
+
+# Build macOS di runner repo publik ini; source di-checkout saat run dari repo
+# privat tujuan memakai SOURCE_PAT (read-only), hasil hanya ke draft release
+# staging per-arch di repo releases memakai RELEASE_PAT. Tanpa artifact store
+# Actions, tanpa publish exp/direct apa pun dari workflow ini.
+# Langkah build meniru workflow source macOS (fork/mac untuk core,
+# fork/mac-uncensored untuk plus).
+
+on:
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: "Build lane: core (standard/private) atau plus (uncensored/private)"
+        type: choice
+        options: [core, plus]
+        default: core
+      version:
+        description: "Exact app version"
+        type: string
+        default: "2.5.8"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-opencode-r-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  OPENCODE_CHANNEL: prod
+  OPENCODE_VERSION: ${{ inputs.version || '2.5.8' }}
+  NODE_OPTIONS: --max-old-space-size=6144
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+jobs:
+  mac-x64:
+    runs-on: macos-26-intel
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - name: Resolve lane
+        shell: bash
+        env:
+          LANE: ${{ inputs.lane }}
+        run: |
+          if [ "$LANE" = "core" ]; then
+            echo "SRC_REF=fork/mac" >> "$GITHUB_ENV"
+            echo "EDITION=private" >> "$GITHUB_ENV"
+            echo "TOKEN_EDITION=standard" >> "$GITHUB_ENV"
+            echo "PERSONA=0" >> "$GITHUB_ENV"
+            echo "OPENCODE_R_EDITION=private" >> "$GITHUB_ENV"
+            echo "OPENCODE_R_TOKEN_EDITION=standard" >> "$GITHUB_ENV"
+            echo "OPENCODE_R_PERSONA=0" >> "$GITHUB_ENV"
+          elif [ "$LANE" = "plus" ]; then
+            echo "SRC_REF=fork/mac-uncensored" >> "$GITHUB_ENV"
+            echo "EDITION=private" >> "$GITHUB_ENV"
+            echo "TOKEN_EDITION=uncensored" >> "$GITHUB_ENV"
+            echo "PERSONA=1" >> "$GITHUB_ENV"
+            echo "OPENCODE_R_EDITION=private" >> "$GITHUB_ENV"
+            echo "OPENCODE_R_TOKEN_EDITION=uncensored" >> "$GITHUB_ENV"
+            echo "OPENCODE_R_PERSONA=1" >> "$GITHUB_ENV"
+          else
+            echo "::error::lane tidak dikenal"
+            exit 1
+          fi
+
+      - name: Check out private source
+        uses: actions/checkout@v4
+        with:
+          repository: Groxzzl/opencode-r
+          ref: ${{ env.SRC_REF }}
+          token: ${{ secrets.SOURCE_PAT }}
+          persist-credentials: false
+          path: src
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: src/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        working-directory: src
+        run: bun install --frozen-lockfile
+
+      - name: Test desktop packaging contracts
+        working-directory: src/packages/desktop
+        run: bun test electron-builder.config.test.ts electron.vite.config.test.ts src/main/license/retry.test.ts
+
+      # Tor deferred on macOS: electron-builder stages resources/tor as extraResources, so the
+      # (gitignored) directory only has to exist. Do not run fetch-tor.ts here.
+      - name: Placeholder Tor directory
+        run: mkdir -p src/packages/desktop/resources/tor
+
+      - name: Build CLI
+        working-directory: src/packages/cli
+        env:
+          OPENCODE_TARGET: darwin-x64-baseline
+          OPENCODE_VERSION: ${{ inputs.version || '2.5.8' }}
+          BUN_COMPILE_RELEASE: bun-v1.4.4
+          GH_TOKEN: ${{ github.token }}
+          OPENCODE_R_LICENSE_GUARD: "1"
+          OPENCODE_R_EDITION: ${{ env.EDITION }}
+          OPENCODE_R_TOKEN_EDITION: ${{ env.TOKEN_EDITION }}
+          OPENCODE_R_PERSONA: ${{ env.PERSONA }}
+        run: bun run build && rm -rf dist/.bun
+
+      - name: Build desktop
+        working-directory: src/packages/desktop
+        env:
+          OPENCODE_TARGET: darwin-x64
+          OPENCODE_R_EDITION: ${{ env.EDITION }}
+          OPENCODE_R_TOKEN_EDITION: ${{ env.TOKEN_EDITION }}
+          OPENCODE_R_PERSONA: ${{ env.PERSONA }}
+        run: bun run build
+
+      - name: Record bundled CLI hash (pre-packaging)
+        run: echo "PRE_CLI_SHA=$(shasum -a 256 src/packages/desktop/resources/opencode-cli | awk '{print $1}')" >> "$GITHUB_ENV"
+
+      - name: Package DMG
+        working-directory: src/packages/desktop
+        env:
+          OPENCODE_TARGET: darwin-x64
+          GH_TOKEN: ${{ github.token }}
+          OPENCODE_R_UPDATE_URL: ${{ vars.OPENCODE_R_UPDATE_URL }}
+          OPENCODE_R_EDITION: ${{ env.EDITION }}
+          OPENCODE_R_TOKEN_EDITION: ${{ env.TOKEN_EDITION }}
+          OPENCODE_R_PERSONA: ${{ env.PERSONA }}
+        run: bunx electron-builder --mac --x64 --publish never -c.mac.identity=- -c.mac.notarize=false --config electron-builder.config.ts
+
+      - name: Verify signature and architecture
+        working-directory: src/packages/desktop
+        run: |
+          ls -la dist
+          APP=$(find dist -maxdepth 2 -name "*.app" -type d -print -quit)
+          if [ -z "$APP" ]; then APP=$(find dist -maxdepth 3 -name "*.app" -type d -print -quit); fi
+          if [ -z "$APP" ]; then echo "::error::no .app bundle found under dist"; exit 1; fi
+          echo "App bundle: $APP"
+          codesign --verify --deep --strict "$APP"
+          MAIN="$APP/Contents/MacOS/Opencode-R"
+          lipo -info "$MAIN"
+          lipo -info "$MAIN" | grep -q "x86_64"
+          CLI="$APP/Contents/Resources/opencode-cli"
+          if [ -f "$CLI" ]; then
+            lipo -info "$CLI"
+            lipo -info "$CLI" | grep -q "x86_64"
+          else
+            echo "::error::staged CLI not found at $CLI"
+            exit 1
+          fi
+          if [ -z "$PRE_CLI_SHA" ]; then echo "::error::PRE_CLI_SHA is empty"; exit 1; fi
+          POST_CLI_SHA=$(shasum -a 256 "$CLI" | awk '{print $1}')
+          if [ "$POST_CLI_SHA" != "$PRE_CLI_SHA" ]; then
+            echo "::error::bundled CLI changed during packaging (pre=$PRE_CLI_SHA post=$POST_CLI_SHA)"
+            exit 1
+          fi
+          echo "Bundled CLI hash unchanged by packaging: $PRE_CLI_SHA"
+          rm -rf "$RUNNER_TEMP/asar-extract"
+          bunx @electron/asar extract "$APP/Contents/Resources/app.asar" "$RUNNER_TEMP/asar-extract"
+          CHUNK=$(grep -rl "does not match this build" "$RUNNER_TEMP/asar-extract/out/main" | head -n1)
+          if [ -z "$CHUNK" ]; then echo "::error::main bundle chunk containing the CLI verification message not found"; exit 1; fi
+          if ! grep -q "$PRE_CLI_SHA" "$CHUNK"; then
+            echo "::error::embedded CLI hash in $CHUNK does not match PRE_CLI_SHA=$PRE_CLI_SHA"
+            exit 1
+          fi
+          echo "Embedded CLI hash matches PRE_CLI_SHA in $CHUNK"
+          ASAR="$APP/Contents/Resources/app.asar"
+          if bunx @electron/asar list "$ASAR" > /tmp/app-asar-list.txt 2>/dev/null; then
+            if grep -q '\.map$' /tmp/app-asar-list.txt; then
+              echo "::warning::source-map (.map) entries are present inside app.asar"
+            else
+              echo "app.asar entry list contains no .map files"
+            fi
+          else
+            echo "asar listing unavailable (bunx @electron/asar not resolvable); skipping .map check inside app.asar"
+          fi
+
+      - name: Checksum
+        working-directory: src/packages/desktop
+        run: |
+          ls -la "dist/Opencode-R-mac-x64-${OPENCODE_VERSION}.dmg"
+          (cd dist && shasum -a 256 "Opencode-R-mac-x64-${OPENCODE_VERSION}.dmg") > "dist/Opencode-R-mac-x64-${OPENCODE_VERSION}.dmg.sha256"
+          cat "dist/Opencode-R-mac-x64-${OPENCODE_VERSION}.dmg.sha256"
+
+      - name: Create draft staging release and upload DMG
+        working-directory: src/packages/desktop
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+        run: |
+          TAG="staging-mac-x64-${{ inputs.lane }}-${{ inputs.version }}-r${{ github.run_number }}"
+          gh release create "$TAG" -R Groxzzl/opencode-r-releases --draft --title "build staging macos x64 ${{ inputs.lane }} ${{ inputs.version }}" --notes ""
+          gh release upload "$TAG" -R Groxzzl/opencode-r-releases --clobber \
+            "dist/Opencode-R-mac-x64-${OPENCODE_VERSION}.dmg" \
+            "dist/Opencode-R-mac-x64-${OPENCODE_VERSION}.dmg.sha256"
+
+  mac-arm64:
+    runs-on: macos-15
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - name: Resolve lane
+        shell: bash
+        env:
+          LANE: ${{ inputs.lane }}
+        run: |
+          if [ "$LANE" = "core" ]; then
+            echo "SRC_REF=fork/mac" >> "$GITHUB_ENV"
+            echo "EDITION=private" >> "$GITHUB_ENV"
+            echo "TOKEN_EDITION=standard" >> "$GITHUB_ENV"
+            echo "PERSONA=0" >> "$GITHUB_ENV"
+            echo "OPENCODE_R_EDITION=private" >> "$GITHUB_ENV"
+            echo "OPENCODE_R_TOKEN_EDITION=standard" >> "$GITHUB_ENV"
+            echo "OPENCODE_R_PERSONA=0" >> "$GITHUB_ENV"
+          elif [ "$LANE" = "plus" ]; then
+            echo "SRC_REF=fork/mac-uncensored" >> "$GITHUB_ENV"
+            echo "EDITION=private" >> "$GITHUB_ENV"
+            echo "TOKEN_EDITION=uncensored" >> "$GITHUB_ENV"
+            echo "PERSONA=1" >> "$GITHUB_ENV"
+            echo "OPENCODE_R_EDITION=private" >> "$GITHUB_ENV"
+            echo "OPENCODE_R_TOKEN_EDITION=uncensored" >> "$GITHUB_ENV"
+            echo "OPENCODE_R_PERSONA=1" >> "$GITHUB_ENV"
+          else
+            echo "::error::lane tidak dikenal"
+            exit 1
+          fi
+
+      - name: Check out private source
+        uses: actions/checkout@v4
+        with:
+          repository: Groxzzl/opencode-r
+          ref: ${{ env.SRC_REF }}
+          token: ${{ secrets.SOURCE_PAT }}
+          persist-credentials: false
+          path: src
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: src/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        working-directory: src
+        run: bun install --frozen-lockfile
+
+      - name: Test desktop packaging contracts
+        working-directory: src/packages/desktop
+        run: bun test electron-builder.config.test.ts electron.vite.config.test.ts src/main/license/retry.test.ts
+
+      - name: Placeholder Tor directory
+        run: mkdir -p src/packages/desktop/resources/tor
+
+      - name: Build CLI
+        working-directory: src/packages/cli
+        env:
+          OPENCODE_TARGET: darwin-arm64
+          OPENCODE_VERSION: ${{ inputs.version || '2.5.8' }}
+          BUN_COMPILE_RELEASE: bun-v1.4.4
+          GH_TOKEN: ${{ github.token }}
+          OPENCODE_R_LICENSE_GUARD: "1"
+          OPENCODE_R_EDITION: ${{ env.EDITION }}
+          OPENCODE_R_TOKEN_EDITION: ${{ env.TOKEN_EDITION }}
+          OPENCODE_R_PERSONA: ${{ env.PERSONA }}
+        run: bun run build && rm -rf dist/.bun
+
+      - name: Build desktop
+        working-directory: src/packages/desktop
+        env:
+          OPENCODE_TARGET: darwin-arm64
+          OPENCODE_R_EDITION: ${{ env.EDITION }}
+          OPENCODE_R_TOKEN_EDITION: ${{ env.TOKEN_EDITION }}
+          OPENCODE_R_PERSONA: ${{ env.PERSONA }}
+        run: bun run build
+
+      - name: Record bundled CLI hash (pre-packaging)
+        run: echo "PRE_CLI_SHA=$(shasum -a 256 src/packages/desktop/resources/opencode-cli | awk '{print $1}')" >> "$GITHUB_ENV"
+
+      - name: Package DMG
+        working-directory: src/packages/desktop
+        env:
+          OPENCODE_TARGET: darwin-arm64
+          GH_TOKEN: ${{ github.token }}
+          OPENCODE_R_UPDATE_URL: ${{ vars.OPENCODE_R_UPDATE_URL }}
+          OPENCODE_R_EDITION: ${{ env.EDITION }}
+          OPENCODE_R_TOKEN_EDITION: ${{ env.TOKEN_EDITION }}
+          OPENCODE_R_PERSONA: ${{ env.PERSONA }}
+        run: bunx electron-builder --mac --arm64 --publish never -c.mac.identity=- -c.mac.notarize=false --config electron-builder.config.ts
+
+      - name: Verify signature and architecture
+        working-directory: src/packages/desktop
+        run: |
+          ls -la dist
+          APP=$(find dist -maxdepth 2 -name "*.app" -type d -print -quit)
+          if [ -z "$APP" ]; then APP=$(find dist -maxdepth 3 -name "*.app" -type d -print -quit); fi
+          if [ -z "$APP" ]; then echo "::error::no .app bundle found under dist"; exit 1; fi
+          echo "App bundle: $APP"
+          codesign --verify --deep --strict "$APP"
+          MAIN="$APP/Contents/MacOS/Opencode-R"
+          lipo -info "$MAIN"
+          lipo -info "$MAIN" | grep -q "arm64"
+          CLI="$APP/Contents/Resources/opencode-cli"
+          if [ -f "$CLI" ]; then
+            lipo -info "$CLI"
+            lipo -info "$CLI" | grep -q "arm64"
+          else
+            echo "::error::staged CLI not found at $CLI"
+            exit 1
+          fi
+          if [ -z "$PRE_CLI_SHA" ]; then echo "::error::PRE_CLI_SHA is empty"; exit 1; fi
+          POST_CLI_SHA=$(shasum -a 256 "$CLI" | awk '{print $1}')
+          if [ "$POST_CLI_SHA" != "$PRE_CLI_SHA" ]; then
+            echo "::error::bundled CLI changed during packaging (pre=$PRE_CLI_SHA post=$POST_CLI_SHA)"
+            exit 1
+          fi
+          echo "Bundled CLI hash unchanged by packaging: $PRE_CLI_SHA"
+          rm -rf "$RUNNER_TEMP/asar-extract"
+          bunx @electron/asar extract "$APP/Contents/Resources/app.asar" "$RUNNER_TEMP/asar-extract"
+          CHUNK=$(grep -rl "does not match this build" "$RUNNER_TEMP/asar-extract/out/main" | head -n1)
+          if [ -z "$CHUNK" ]; then echo "::error::main bundle chunk containing the CLI verification message not found"; exit 1; fi
+          if ! grep -q "$PRE_CLI_SHA" "$CHUNK"; then
+            echo "::error::embedded CLI hash in $CHUNK does not match PRE_CLI_SHA=$PRE_CLI_SHA"
+            exit 1
+          fi
+          echo "Embedded CLI hash matches PRE_CLI_SHA in $CHUNK"
+          ASAR="$APP/Contents/Resources/app.asar"
+          if bunx @electron/asar list "$ASAR" > /tmp/app-asar-list.txt 2>/dev/null; then
+            if grep -q '\.map$' /tmp/app-asar-list.txt; then
+              echo "::warning::source-map (.map) entries are present inside app.asar"
+            else
+              echo "app.asar entry list contains no .map files"
+            fi
+          else
+            echo "asar listing unavailable (bunx @electron/asar not resolvable); skipping .map check inside app.asar"
+          fi
+
+      - name: Checksum
+        working-directory: src/packages/desktop
+        run: |
+          ls -la "dist/Opencode-R-mac-arm64-${OPENCODE_VERSION}.dmg"
+          (cd dist && shasum -a 256 "Opencode-R-mac-arm64-${OPENCODE_VERSION}.dmg") > "dist/Opencode-R-mac-arm64-${OPENCODE_VERSION}.dmg.sha256"
+          cat "dist/Opencode-R-mac-arm64-${OPENCODE_VERSION}.dmg.sha256"
+
+      - name: Create draft staging release and upload DMG
+        working-directory: src/packages/desktop
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+        run: |
+          TAG="staging-mac-arm64-${{ inputs.lane }}-${{ inputs.version }}-r${{ github.run_number }}"
+          gh release create "$TAG" -R Groxzzl/opencode-r-releases --draft --title "build staging macos arm64 ${{ inputs.lane }} ${{ inputs.version }}" --notes ""
+          gh release upload "$TAG" -R Groxzzl/opencode-r-releases --clobber \
+            "dist/Opencode-R-mac-arm64-${OPENCODE_VERSION}.dmg" \
+            "dist/Opencode-R-mac-arm64-${OPENCODE_VERSION}.dmg.sha256"
