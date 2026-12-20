@@ -1,0 +1,223 @@
+name: ci-cache-build
+
+# CI plugin pack build dari source privat di repo build publik ini.
+# Ini BUKAN build host upstream: host diambil dari aset publik upstream,
+# plugin lokal hanya di-pack (minify + ZIP), tidak pernah dijalankan atau
+# dites GUI di CI.
+#
+# Pola build:
+#   - Repo build ini publik agar menerima standard runners unlimited.
+#   - Repo source privat hanya di-checkout via token read-only
+#     (CACHE_PAT, scope Contents read-only untuk repo sumber itu saja);
+#     token diteruskan ke checkout dan tidak disimpan di runner.
+#   - Prasyarat pemilik: repo privat Groxzzi/ci-cache-assets sudah dibuat
+#     dan terisi source (pack-release.ps1 di root, plugins\, templates\,
+#     tor\, README.md) serta secret CACHE_PAT di repo build ini.
+#
+# Host upstream digerbang pin SHA256 + ukuran pada step gate host (pin berlaku
+# untuk pohon host v0.0.0-dev-610; tag upstream lain wajib memperbarui pin).
+# Hasil hanya ke draft release staging di repo build ini via GITHUB_TOKEN,
+# tanpa Actions artifact store.
+#
+# JANGAN pernah echo secret/token apa pun di workflow ini: log run repo
+# publik terlihat siapa pun.
+
+on:
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: "Lane rilis: standard atau uncensored"
+        type: choice
+        options: [standard, uncensored]
+        default: standard
+      version:
+        description: "Versi rilis, mis. 1.0.2"
+        type: string
+        default: "1.0.2"
+        required: true
+      upstreamTag:
+        description: "Tag host upstream publik, mis. v0.0.0-dev-610"
+        type: string
+        default: "v0.0.0-dev-610"
+        required: true
+      ref:
+        description: "Opsional: ref checkout repo sumber privat (branch/tag/SHA). Kosong = branch default repo sumber."
+        type: string
+        default: ""
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cache-build-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-cache:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      # JANGAN pernah echo token di workflow ini: persist-credentials: false
+      # agar CACHE_PAT tidak tertinggal di runner/repo publik ini.
+      - name: Check out private source
+        id: src
+        uses: actions/checkout@v4
+        with:
+          repository: Groxzzi/ci-cache-assets
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.CACHE_PAT }}
+          persist-credentials: false
+          path: src
+
+      - name: Resolve source SHA
+        id: srcsha
+        shell: bash
+        run: echo "sha=$(git -C src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # pack-release.ps1 memprioritaskan node_modules\.bin\terser.cmd lokal dan
+      # memverifikasi --version 5.51.4; tanpa langkah ini script throw di runner.
+      - name: Install terser for pack-release
+        working-directory: src
+        run: npm install --no-save --ignore-scripts terser@5.51.4
+
+      # Nama aset dibangun eksplisit dari upstreamTag (tanpa huruf v di depan):
+      # tag v0.0.0-dev-610 -> <asset-upstream>-windows-x64.zip.
+      # Tidak ada wildcard: hanya aset windows-x64 untuk tag tersebut yang diminta.
+      - name: Download upstream host (public asset)
+        id: download-host
+        shell: pwsh
+        env:
+          UPSTREAM_TAG: ${{ inputs.upstreamTag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tagNoV = ($env:UPSTREAM_TAG -replace '^v', '')
+          $asset = "OpenCode-Rune-$tagNoV-windows-x64.zip"
+          $dir = Join-Path $env:RUNNER_TEMP 'upstream-host'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          gh release download $env:UPSTREAM_TAG -R anomalyco/opencode-rune -p $asset --dir $dir
+          if ($LASTEXITCODE -ne 0) { throw "gh release download gagal (exit code $LASTEXITCODE) untuk aset $asset pada tag $env:UPSTREAM_TAG" }
+          $zipPath = Join-Path $dir $asset
+          if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) { throw "Aset upstream tidak ditemukan setelah download: $zipPath" }
+          $zipSize = (Get-Item -LiteralPath $zipPath).Length
+          Write-Host "Aset upstream: $asset ($zipSize byte)"
+          if ($env:UPSTREAM_TAG -eq 'v0.0.0-dev-610') {
+            if ($zipSize -ne 234481435) { throw "Ukuran zip upstream tag default adalah $zipSize, diharapkan 234481435. Abort fail-closed." }
+          } else {
+            Write-Warning "upstreamTag bukan default v0.0.0-dev-610; verifikasi ukuran zip dilewati karena ukuran tag ini tidak dipin di workflow."
+          }
+          "ZIP_PATH=$zipPath" >> $env:GITHUB_ENV
+          "ASSET_NAME=$asset" >> $env:GITHUB_ENV
+
+      # Pin SHA256 di bawah dihitung 2026-12-20 dari folder lokal sehat
+      # host upstream v0.0.0-dev-610
+      # (opencode-cli.exe, opencode-desktop.exe, opencode-desktop.dll) memakai
+      # Get-FileHash -Algorithm SHA256; ukuran pin sama dengan gerbang
+      # pack-release.ps1. Gate ini fail-closed sebelum pack-release dijalankan.
+      - name: Expand upstream host and gate SHA256 pins
+        id: hostgate
+        shell: pwsh
+        env:
+          HOST_SHA256_CLI: "e8ac557e20a20b3b712f95558b2530bf0dace19948c303e124934e8d6b86a834"
+          HOST_SHA256_DESKTOP_EXE: "673de1e2b024832c633a62fae65af6e73c2380bf42ac6690062bd98b3067c975"
+          HOST_SHA256_DESKTOP_DLL: "fcf5e894f0bae1a21020b15e5866a3cea13f4b0703f5d4f5481321ed9e49d635"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $extracted = Join-Path $env:RUNNER_TEMP 'upstream-host\extracted'
+          New-Item -ItemType Directory -Path $extracted -Force | Out-Null
+          Expand-Archive -LiteralPath $env:ZIP_PATH -DestinationPath $extracted -Force
+          $cliHit = Get-ChildItem -LiteralPath $extracted -Recurse -Filter 'opencode-cli.exe' -File | Select-Object -First 1
+          if (-not $cliHit) { throw "opencode-cli.exe tidak ditemukan di hasil ekstrak upstream." }
+          $hostDir = $cliHit.DirectoryName
+          Write-Host "Folder host upstream ter-resolve: $hostDir"
+          $pins = [ordered]@{
+            'opencode-cli.exe' = @{ Sha = $env:HOST_SHA256_CLI; Size = 300365824 }
+            'opencode-desktop.exe' = @{ Sha = $env:HOST_SHA256_DESKTOP_EXE; Size = 2627072 }
+            'opencode-desktop.dll' = @{ Sha = $env:HOST_SHA256_DESKTOP_DLL; Size = 180700632 }
+          }
+          foreach ($name in $pins.Keys) {
+            $path = Join-Path $hostDir $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "File host tidak ditemukan: $path" }
+            $size = (Get-Item -LiteralPath $path).Length
+            if ($size -ne $pins[$name].Size) { throw "Ukuran $name adalah $size, diharapkan $($pins[$name].Size). Abort fail-closed." }
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLower()
+            if ($hash -ne $pins[$name].Sha.ToLower()) { throw "SHA256 $name adalah $hash, diharapkan $($pins[$name].Sha.ToLower()). Abort fail-closed." }
+            Write-Host "PASS $name size=$size sha256=$hash"
+          }
+          "UPSTREAM_HOST_DIR=$hostDir" >> $env:GITHUB_ENV
+          "verified=true" >> $env:GITHUB_OUTPUT
+
+      - name: Build release (pack-release.ps1)
+        shell: pwsh
+        working-directory: src
+        env:
+          LANE_INPUT: ${{ inputs.lane }}
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\pack-release.ps1 -Lane $env:LANE_INPUT -Version $env:VERSION_INPUT -UpstreamDir $env:UPSTREAM_HOST_DIR
+          if ($LASTEXITCODE -ne 0) { throw "pack-release.ps1 gagal dengan exit code $LASTEXITCODE" }
+
+      - name: Verify release outputs
+        id: verify
+        shell: pwsh
+        working-directory: src
+        env:
+          LANE_INPUT: ${{ inputs.lane }}
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:LANE_INPUT -eq 'standard') { $folder = "OpenCode-Rune-Standard-$($env:VERSION_INPUT)" } else { $folder = "OpenCode-Rune-Uncensored-$($env:VERSION_INPUT)" }
+          $zipName = "$folder-win-x64.zip"
+          $hashName = "$folder-win-x64.zip.sha256.txt"
+          $zipPath = Join-Path 'release' $zipName
+          $hashPath = Join-Path 'release' $hashName
+          if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) { throw "ZIP rilis tidak ditemukan: $zipPath" }
+          if (-not (Test-Path -LiteralPath $hashPath -PathType Leaf)) { throw "File SHA256 tidak ditemukan: $hashPath" }
+          $zipSize = (Get-Item -LiteralPath $zipPath).Length
+          Write-Host "ZIP: $zipPath ($zipSize byte)"
+          $hashContent = Get-Content -LiteralPath $hashPath -Raw
+          Write-Host "--- $hashName ---"
+          Write-Host $hashContent
+          "## Artefak rilis plugin pack lokal" >> $env:GITHUB_STEP_SUMMARY
+          "" >> $env:GITHUB_STEP_SUMMARY
+          "- ZIP: release/$zipName ($zipSize byte)" >> $env:GITHUB_STEP_SUMMARY
+          "- Tabel SHA256: release/$hashName" >> $env:GITHUB_STEP_SUMMARY
+          "folder=$folder" >> $env:GITHUB_OUTPUT
+          "zip_name=$zipName" >> $env:GITHUB_OUTPUT
+          "hash_name=$hashName" >> $env:GITHUB_OUTPUT
+
+      # Tanpa Actions artifact store: draft tidak terlihat publik dan tidak
+      # pernah menjadi Latest. ZIP selalu di-upload bersama tabel SHA256-nya.
+      - name: Publish draft staging release
+        working-directory: src
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ steps.srcsha.outputs.sha }}
+          HOST_VERIFIED: ${{ steps.hostgate.outputs.verified }}
+          UPSTREAM_TAG: ${{ inputs.upstreamTag }}
+          ZIP_NAME: ${{ steps.verify.outputs.zip_name }}
+          HASH_NAME: ${{ steps.verify.outputs.hash_name }}
+        run: |
+          TAG="staging-cache-${{ inputs.lane }}-${{ inputs.version }}-r${{ github.run_number }}"
+          NOTES="CI plugin pack build (bukan build host upstream).
+
+          - Source SHA: $SOURCE_SHA
+          - Upstream tag host: $UPSTREAM_TAG
+          - Verifikasi hash host (SHA256 + ukuran 3 exe terhadap pin): $(if [ "$HOST_VERIFIED" = "true" ]; then echo PASS; else echo UNKNOWN; fi)
+          - Artefak: release/$ZIP_NAME
+          - Tabel SHA256: release/$HASH_NAME"
+          gh release create "$TAG" -R ${{ github.repository }} --draft --title "staging plugin pack ${{ inputs.lane }} ${{ inputs.version }}" --notes "$NOTES"
+          gh release upload "$TAG" -R ${{ github.repository }} --clobber "release/$ZIP_NAME" "release/$HASH_NAME"
