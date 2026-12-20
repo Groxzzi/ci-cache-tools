@@ -1,0 +1,143 @@
+name: ci-rune-linux
+
+# Build RUNE (Rust upstream anomalyco/opencode-rune) Linux x64 unsigned di CI repo build ini.
+# Source publik di-checkout saat run dari anomalyco/opencode-rune (default ref v0.0.0-dev-611,
+# tanpa token/PAT); hasil hanya ke draft staging release memakai GITHUB_TOKEN repo ini --
+# bukan artifact store Actions, bukan publish release publik.
+# Unsigned. Plafon glibc 2.31 ditegakkan zig-cc (setup-linux-zig-cc.sh --glibc 2.31) dan
+# package-linux.sh, karena itu runner ubuntu-24.04 (setara OS blacksmith-4vcpu-ubuntu-2404
+# upstream) aman dipakai. Jangan pernah echo secret/token ke log.
+# Langkah build meniru upstream .github/workflows/opencode-rune-linux-build.yml @ v0.0.0-dev-611
+# (apt deps, rust-cache, cache ghostty-vt + Zig, zig-cc, set-crate-version, cargo
+# release-quick, package-linux.sh), disesuaikan dengan checkout path src dan draft release lokal.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Upstream ref anomalyco/opencode-rune (branch/tag/commit)"
+        required: true
+        type: string
+        default: "v0.0.0-dev-611"
+      version:
+        description: "Exact app version (OPENCODE_RUNE_VERSION)"
+        required: true
+        type: string
+        default: "0.0.0-dev-611"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-rune-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    env:
+      OPENCODE_RUNE_VERSION: ${{ inputs.version }}
+      OPENCODE_RUNE_BUILD_CHANNEL: dev
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Check out opencode-rune
+        id: src
+        uses: actions/checkout@v4
+        with:
+          repository: anomalyco/opencode-rune
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          path: src
+
+      - name: Resolve source SHA
+        id: srcsha
+        shell: bash
+        run: echo "sha=$(git -C src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h /
+
+      - name: Install native build and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cmake pkg-config nasm libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libdbus-1-dev libudev-dev libssl-dev rpm squashfs-tools
+
+      - name: Rust toolchain
+        working-directory: src
+        run: rustup toolchain install
+
+      # workspaces: "src" menyesuaikan checkout path src (upstream checkout di root repo).
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-x64
+          workspaces: "src"
+
+      - name: Cache ghostty-vt
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/seer/ghostty-vt
+          key: ghostty-vt-linux-x64-${{ hashFiles('src/crates/terminal/build.rs', 'src/crates/terminal/build_support.rs') }}
+
+      - name: Zig version
+        id: zig
+        run: |
+          version=$(sed -n 's/^pub const ZIG_VERSION: &str = "\(.*\)";$/\1/p' src/crates/terminal/build_support.rs)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Could not read ZIG_VERSION from src/crates/terminal/build_support.rs." >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Zig
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/seer/ghostty-vt/zig-*-${{ steps.zig.outputs.version }}
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ steps.zig.outputs.version }}
+
+      - name: Configure Zig C/C++/linker for glibc 2.31
+        working-directory: src
+        run: bash scripts/setup-linux-zig-cc.sh --glibc 2.31 --mode desktop
+
+      - name: Build and package desktop
+        working-directory: src
+        run: |
+          apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
+          cargo build --locked -p opencode-desktop --profile release-quick
+          bash apps/desktop/scripts/package-linux.sh target/release-quick/opencode-desktop "$RUNNER_TEMP/linux"
+
+      # Satu file checksum gabungan (pola build-linux.yml existing): Opencode-Rune-linux.sha256
+      # berisi satu baris sha256sum per artefak OpenCode-Rune-* yang dihasilkan package-linux.sh
+      # (AppImage, AppImage.zsync, deb, rpm, tar.zst bila ada di direktori output).
+      - name: Verify artifacts and checksum
+        run: |
+          ls -lah "$RUNNER_TEMP/linux"
+          du -h "$RUNNER_TEMP/linux"/*
+          test -s "$RUNNER_TEMP/linux/OpenCode-Rune-$OPENCODE_RUNE_VERSION-linux-x64.AppImage"
+          test -s "$RUNNER_TEMP/linux/OpenCode-Rune-$OPENCODE_RUNE_VERSION-linux-x64.deb"
+          test -s "$RUNNER_TEMP/linux/OpenCode-Rune-$OPENCODE_RUNE_VERSION-linux-x64.rpm"
+          file "$RUNNER_TEMP/linux/OpenCode-Rune-$OPENCODE_RUNE_VERSION-linux-x64.AppImage"
+          cd "$RUNNER_TEMP/linux"
+          : > Opencode-Rune-linux.sha256
+          for artifact in OpenCode-Rune-"$OPENCODE_RUNE_VERSION"-linux-x64.*; do
+            sha256sum "$artifact" >> Opencode-Rune-linux.sha256
+          done
+          cat Opencode-Rune-linux.sha256
+          sha256sum --check Opencode-Rune-linux.sha256
+
+      - name: Create draft staging release and upload artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd "$RUNNER_TEMP/linux"
+          TAG="staging-rune-linux-x64-${{ inputs.version }}-r${{ github.run_number }}"
+          gh release create "$TAG" -R ${{ github.repository }} --draft --title "build staging RUNE linux x64 ${{ inputs.version }}" --notes "Unsigned staging build RUNE linux x64 ${{ inputs.version }} from anomalyco/opencode-rune ref ${{ inputs.ref }} resolved SHA ${{ steps.srcsha.outputs.sha }}. Glibc ceiling 2.31 (zig-cc)."
+          gh release upload "$TAG" -R ${{ github.repository }} --clobber \
+            OpenCode-Rune-"${{ inputs.version }}"-linux-x64.* \
+            Opencode-Rune-linux.sha256

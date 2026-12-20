@@ -1,0 +1,229 @@
+name: ci-rune-macos
+
+# Build RUNE (OpenCode (Rune)) macOS x64 + arm64 di CI repo ini.
+#
+# Source di-checkout saat run dari repo publik anomalyco/opencode-rune
+# (tanpa token/PAT, persist-credentials: false); hasil hanya dipublikasikan
+# sebagai draft staging release per-arch di repo ini memakai GITHUB_TOKEN.
+# Tanpa artifact store Actions dan tanpa publish release publik dari workflow ini.
+#
+# Langkah build meniru upstream (ref default v0.0.0-dev-611):
+#   apps/desktop/scripts/set-crate-version.sh -> build-app.sh -> smoke-app.sh
+#   (headless), lalu DMG dibuat dari .app dengan hdiutil seperti PR-build
+#   upstream (.github/workflows/opencode-rune-pr-build.yml, job build-macos).
+# App ditandatangani ad-hoc / unsigned by design (codesign --sign - di
+# build-app.sh, meniru PR-build upstream): tidak ada Developer ID, tidak ada
+# notarization. Pertama kali dibuka, Gatekeeper meminta klik-kanan -> Open.
+# Jangan echo secret/token apa pun ke log publik workflow ini.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Upstream ref anomalyco/opencode-rune (tag/branch/SHA)"
+        type: string
+        default: "v0.0.0-dev-611"
+      version:
+        description: "Exact RUNE version (stamped by set-crate-version.sh)"
+        type: string
+        default: "0.0.0-dev-611"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-opencode-rune-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  mac-x64:
+    runs-on: macos-26-intel
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    env:
+      OPENCODE_RUNE_VERSION: ${{ inputs.version }}
+      OPENCODE_RUNE_BUILD_CHANNEL: dev
+      OPENCODE_RUNE_PROFILE: release-thin
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Check out RUNE source
+        id: src
+        uses: actions/checkout@v4
+        with:
+          repository: anomalyco/opencode-rune
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          path: src
+      - name: Resolve source SHA
+        id: srcsha
+        shell: bash
+        run: echo "sha=$(git -C src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install NASM
+        run: brew install nasm
+
+      - name: Rust toolchain
+        working-directory: src
+        run: rustup toolchain install
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src
+          key: macos-x64
+      - name: Cache ghostty-vt
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/seer/ghostty-vt
+          key: ghostty-vt-macos-x64-${{ hashFiles('src/crates/terminal/build.rs', 'src/crates/terminal/build_support.rs') }}
+
+      - name: Build OpenCode (Rune).app
+        working-directory: src
+        run: |
+          apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
+          mkdir -p "$RUNNER_TEMP/app" "$RUNNER_TEMP/macos" "$RUNNER_TEMP/dmg-stage"
+          apps/desktop/scripts/build-app.sh "$RUNNER_TEMP/app"
+          OPENCODE_RUNE_SMOKE_HEADLESS=1 apps/desktop/scripts/smoke-app.sh "$RUNNER_TEMP/app/OpenCode (Rune).app"
+
+      - name: Package DMG
+        run: |
+          /usr/bin/ditto "$RUNNER_TEMP/app/OpenCode (Rune).app" "$RUNNER_TEMP/dmg-stage/OpenCode (Rune).app"
+          ln -s /Applications "$RUNNER_TEMP/dmg-stage/Applications"
+          hdiutil create -quiet -fs APFS -format ULFO -volname "OpenCode (Rune)" \
+            -srcfolder "$RUNNER_TEMP/dmg-stage" \
+            "$RUNNER_TEMP/macos/OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-x64.dmg"
+
+      - name: Verify app and DMG
+        run: |
+          APP="$RUNNER_TEMP/app/OpenCode (Rune).app"
+          if [ ! -d "$APP" ]; then echo "::error::app bundle not found: $APP"; exit 1; fi
+          EXE="$APP/Contents/MacOS/opencode-desktop"
+          if [ ! -x "$EXE" ]; then echo "::error::executable not found: $EXE"; exit 1; fi
+          echo "App bundle: $APP"
+          echo "Executable: $EXE"
+          ls -la "$RUNNER_TEMP/macos"
+          DMG="$RUNNER_TEMP/macos/OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-x64.dmg"
+          ls -lh "$DMG"
+          codesign -dv "$APP" 2>&1 || true
+          if codesign --verify --deep --strict "$APP"; then
+            echo "codesign --verify lolos."
+          else
+            echo "::warning::codesign --verify --deep --strict gagal pada app ad-hoc/unsigned (lihat codesign -dv di atas); kegagalan ini dicatat sebagai catatan dan tidak diklaim lolos."
+            echo "Catatan: codesign --verify gagal untuk app ad-hoc/unsigned; lihat output codesign -dv pada log step Verify app and DMG." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Checksum
+        run: |
+          ls -lh "$RUNNER_TEMP/macos/OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-x64.dmg"
+          (cd "$RUNNER_TEMP/macos" && shasum -a 256 "OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-x64.dmg") > "$RUNNER_TEMP/macos/OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-x64.dmg.sha256"
+          cat "$RUNNER_TEMP/macos/OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-x64.dmg.sha256"
+
+      - name: Create draft staging release and upload DMG
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
+        run: |
+          TAG="staging-rune-mac-x64-${{ inputs.version }}-r${{ github.run_number }}"
+          gh release create "$TAG" -R ${{ github.repository }} --draft --title "build staging RUNE macos x64 ${{ inputs.version }}" --notes "Upstream anomalyco/opencode-rune ref=${{ inputs.ref }} sha=$GITHUB_SHA version=$OPENCODE_RUNE_VERSION channel=$OPENCODE_RUNE_BUILD_CHANNEL (ad-hoc/unsigned)"
+          gh release upload "$TAG" -R ${{ github.repository }} --clobber \
+            "$RUNNER_TEMP/macos/OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-x64.dmg" \
+            "$RUNNER_TEMP/macos/OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-x64.dmg.sha256"
+
+  mac-arm64:
+    runs-on: macos-26
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    env:
+      OPENCODE_RUNE_VERSION: ${{ inputs.version }}
+      OPENCODE_RUNE_BUILD_CHANNEL: dev
+      OPENCODE_RUNE_PROFILE: release-thin
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Check out RUNE source
+        id: src
+        uses: actions/checkout@v4
+        with:
+          repository: anomalyco/opencode-rune
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          path: src
+      - name: Resolve source SHA
+        id: srcsha
+        shell: bash
+        run: echo "sha=$(git -C src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install NASM
+        run: brew install nasm
+
+      - name: Rust toolchain
+        working-directory: src
+        run: rustup toolchain install
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src
+          key: macos-arm64
+      - name: Cache ghostty-vt
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/seer/ghostty-vt
+          key: ghostty-vt-macos-arm64-${{ hashFiles('src/crates/terminal/build.rs', 'src/crates/terminal/build_support.rs') }}
+
+      - name: Build OpenCode (Rune).app
+        working-directory: src
+        run: |
+          apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
+          mkdir -p "$RUNNER_TEMP/app" "$RUNNER_TEMP/macos" "$RUNNER_TEMP/dmg-stage"
+          apps/desktop/scripts/build-app.sh "$RUNNER_TEMP/app"
+          OPENCODE_RUNE_SMOKE_HEADLESS=1 apps/desktop/scripts/smoke-app.sh "$RUNNER_TEMP/app/OpenCode (Rune).app"
+
+      - name: Package DMG
+        run: |
+          /usr/bin/ditto "$RUNNER_TEMP/app/OpenCode (Rune).app" "$RUNNER_TEMP/dmg-stage/OpenCode (Rune).app"
+          ln -s /Applications "$RUNNER_TEMP/dmg-stage/Applications"
+          hdiutil create -quiet -fs APFS -format ULFO -volname "OpenCode (Rune)" \
+            -srcfolder "$RUNNER_TEMP/dmg-stage" \
+            "$RUNNER_TEMP/macos/OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-arm64.dmg"
+
+      - name: Verify app and DMG
+        run: |
+          APP="$RUNNER_TEMP/app/OpenCode (Rune).app"
+          if [ ! -d "$APP" ]; then echo "::error::app bundle not found: $APP"; exit 1; fi
+          EXE="$APP/Contents/MacOS/opencode-desktop"
+          if [ ! -x "$EXE" ]; then echo "::error::executable not found: $EXE"; exit 1; fi
+          echo "App bundle: $APP"
+          echo "Executable: $EXE"
+          ls -la "$RUNNER_TEMP/macos"
+          DMG="$RUNNER_TEMP/macos/OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-arm64.dmg"
+          ls -lh "$DMG"
+          codesign -dv "$APP" 2>&1 || true
+          if codesign --verify --deep --strict "$APP"; then
+            echo "codesign --verify lolos."
+          else
+            echo "::warning::codesign --verify --deep --strict gagal pada app ad-hoc/unsigned (lihat codesign -dv di atas); kegagalan ini dicatat sebagai catatan dan tidak diklaim lolos."
+            echo "Catatan: codesign --verify gagal untuk app ad-hoc/unsigned; lihat output codesign -dv pada log step Verify app and DMG." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Checksum
+        run: |
+          ls -lh "$RUNNER_TEMP/macos/OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-arm64.dmg"
+          (cd "$RUNNER_TEMP/macos" && shasum -a 256 "OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-arm64.dmg") > "$RUNNER_TEMP/macos/OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-arm64.dmg.sha256"
+          cat "$RUNNER_TEMP/macos/OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-arm64.dmg.sha256"
+
+      - name: Create draft staging release and upload DMG
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
+        run: |
+          TAG="staging-rune-mac-arm64-${{ inputs.version }}-r${{ github.run_number }}"
+          gh release create "$TAG" -R ${{ github.repository }} --draft --title "build staging RUNE macos arm64 ${{ inputs.version }}" --notes "Upstream anomalyco/opencode-rune ref=${{ inputs.ref }} sha=$GITHUB_SHA version=$OPENCODE_RUNE_VERSION channel=$OPENCODE_RUNE_BUILD_CHANNEL (ad-hoc/unsigned)"
+          gh release upload "$TAG" -R ${{ github.repository }} --clobber \
+            "$RUNNER_TEMP/macos/OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-arm64.dmg" \
+            "$RUNNER_TEMP/macos/OpenCode-Rune-$OPENCODE_RUNE_VERSION-macos-arm64.dmg.sha256"

@@ -1,0 +1,177 @@
+name: ci-rune-windows
+
+# Build RUNE (Rust upstream anomalyco/opencode-rune) Windows x64 unsigned di
+# CI repo build ini. Workflow ini hanya membuat draft staging release di repo
+# sendiri (bukan Actions artifact store), meniru pola build-windows.yml lokal
+# untuk publish via gh + GITHUB_TOKEN.
+# Upstream publik di-checkout saat run dari anomalyco/opencode-rune; ref
+# default v0.0.0-dev-611 dan dapat diganti lewat input workflow_dispatch.
+# Unsigned by design, meniru PR-build upstream (setup Windows unsigned).
+# Versi desktop di-stamp via env OPENCODE_RUNE_VERSION /
+# OPENCODE_RUNE_BUILD_CHANNEL (wajib menurut package.ps1 upstream), bukan
+# dari tag repo build ini.
+# JANGAN echo secret/env token di log workflow ini: log run repo publik
+# terlihat siapa pun.
+# v1 paritas layout upstream: opencode-desktop.exe (thin loader) +
+# opencode-desktop.dll. OPENCODE_RUNE_ONE_FILE tidak diaktifkan dan -NoPgo
+# tidak dipakai. Tuas env profil/PGO di release.ps1 upstream
+# (OPENCODE_RUNE_PGO_PROFILE, OPENCODE_NO_PGO, OPENCODE_RUNE_PGO_USE,
+# OPENCODE_RUNE_STALE_PROFILE_OK, OPENCODE_RUNE_SYMBOLS, dll) dicatat saja
+# dan tidak dipakai di v1.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Upstream anomalyco/opencode-rune ref (tag/branch/SHA)"
+        type: string
+        default: "v0.0.0-dev-611"
+      version:
+        description: "Exact app version stamped via OPENCODE_RUNE_VERSION"
+        type: string
+        default: "0.0.0-dev-611"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-rune-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    permissions:
+      contents: write
+    env:
+      OPENCODE_RUNE_VERSION: ${{ inputs.version }}
+      OPENCODE_RUNE_BUILD_CHANNEL: dev
+      CARGO_INCREMENTAL: "0"
+    steps:
+      # Repo upstream PUBLIK: tanpa token/PAT di sini.
+      - name: Check out upstream source
+        uses: actions/checkout@v4
+        with:
+          repository: anomalyco/opencode-rune
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          path: src
+
+      - name: Resolve source SHA
+        id: srcsha
+        shell: bash
+        run: echo "sha=$(git -C src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # rust-toolchain.toml di src yang memilih toolchain (upstream membaca
+      # file itu lewat rustup toolchain install); tanpa dtolnay action.
+      - name: Rust toolchain
+        working-directory: src
+        run: rustup toolchain install
+
+      # Node di PATH dibutuhkan package.ps1 untuk fetch CLI sidecar
+      # (scripts/fetch-cli.mjs) bila bun tidak ada.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # Cache save+restore: upstream PR-build memakai restore-only dari
+      # cache dev (release.yml yang menyimpan; PR tidak menyimpan sendiri).
+      # Di repo build ini tidak ada produsen cache dev, jadi di sini cache
+      # disimpan sekalian agar run berikutnya bisa hit.
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src
+          key: windows-x64
+          save-if: true
+
+      - name: Ghostty-vt cache
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/seer/ghostty-vt
+          key: ghostty-vt-windows-x64-${{ hashFiles('src/crates/terminal/build.rs', 'src/crates/terminal/build_support.rs') }}
+
+      - id: zig
+        name: Zig version
+        working-directory: src
+        run: |
+          version=$(sed -n 's/^pub const ZIG_VERSION: &str = "\(.*\)";$/\1/p' crates/terminal/build_support.rs)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Could not read ZIG_VERSION from crates/terminal/build_support.rs." >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Pola path/key Zig sama seperti job windows upstream; di sini
+      # save+restore (actions/cache@v4), bukan restore-only, karena tidak
+      # ada produsen cache dev di repo ini.
+      - name: Zig cache
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/seer/ghostty-vt/zig-*-${{ steps.zig.outputs.version }}
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ steps.zig.outputs.version }}
+
+      - name: Build Windows packages
+        shell: pwsh
+        working-directory: src
+        run: apps/installer/scripts/package.ps1 -Out "$env:RUNNER_TEMP\rune-windows" -Arch x64
+
+      - name: Verify artifacts and SHA256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:OPENCODE_RUNE_VERSION
+          if (-not $version) { throw 'OPENCODE_RUNE_VERSION is empty' }
+          $outDir = Join-Path $env:RUNNER_TEMP 'rune-windows'
+          $stem = "OpenCode-Rune-$version-windows-x64"
+          $files = @("$stem.zip", "$stem.tar.zst", "$stem-setup.exe")
+          foreach ($file in $files) {
+            $path = Join-Path $outDir $file
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "::error::missing artifact $path" }
+            $item = Get-Item -LiteralPath $path
+            Write-Host "$file $($item.Length) bytes"
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            Set-Content -LiteralPath "$path.sha256" -Value "$hash  $file" -Encoding ascii
+          }
+          # package.ps1 menghapus folder stage setelah membuat .zip/.tar.zst,
+          # dan untuk build non-cross (x64 native di sini) package.ps1 sendiri
+          # sudah menjalankan opencode-desktop.exe --version dan memeriksa
+          # outputnya. Jadi di sini --version hanya dijalankan bila stage exe
+          # masih ada dan bisa diverifikasi dengan cara yang sama.
+          $stageExe = Join-Path $outDir 'stage\opencode-desktop.exe'
+          if (Test-Path -LiteralPath $stageExe -PathType Leaf) {
+            $reported = (& $stageExe --version | Out-String).Trim()
+            $expected = "opencode-rune $version ($env:OPENCODE_RUNE_BUILD_CHANNEL)"
+            if ($reported -ne $expected) { throw "opencode-desktop --version reported '$reported', expected '$expected'" }
+            Write-Host "opencode-desktop --version: $reported"
+          } else {
+            Write-Host "stage/opencode-desktop.exe tidak ada (stage dihapus package.ps1); --version sudah dicek di dalam package.ps1, skip di sini."
+          }
+
+      # JANGAN pernah echo secret di log (repo publik). Draft release tidak
+      # terlihat publik dan tidak pernah menjadi Latest. Pola
+      # manifest-terakhir (latest.yml) tidak relevan: RUNE tidak memakai
+      # latest manifest di sini.
+      - name: Publish draft staging release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "staging-rune-win-x64-${{ inputs.version }}-r${{ github.run_number }}"
+          $outDir = Join-Path $env:RUNNER_TEMP 'rune-windows'
+          $version = $env:OPENCODE_RUNE_VERSION
+          $stem = "OpenCode-Rune-$version-windows-x64"
+          $names = @("$stem.zip", "$stem.tar.zst", "$stem-setup.exe", "$stem.zip.sha256", "$stem.tar.zst.sha256", "$stem-setup.exe.sha256")
+          $files = @($names | ForEach-Object { Join-Path $outDir $_ })
+          foreach ($file in $files) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "missing upload file $file" }
+          }
+          $notes = "upstream anomalyco/opencode-rune ${{ steps.srcsha.outputs.sha }} (ref ${{ inputs.ref }})"
+          & gh release create $tag -R ${{ github.repository }} --draft --title "build staging rune windows x64 $version" --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed for $tag" }
+          & gh release upload $tag -R ${{ github.repository }} --clobber @files
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed for $tag" }
