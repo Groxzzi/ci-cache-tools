@@ -102,11 +102,48 @@ jobs:
           GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
         run: bun install --frozen-lockfile
 
+      # Infinite engine gate: must pass before anything is packaged.
+      - name: Test infinite engine
+        working-directory: src/packages/desktop
+        env:
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
+        run: bun test src/main/infinite
+
+      # System tor for the runner: the engine falls back to a PATH scan (binaries.ts), so an apt
+      # install is enough; no darwin/linux Tor.framework bundling.
+      - name: Install system tor (apt)
+        env:
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y tor
+          tor --version
+
       - name: Stage portable Tor
         working-directory: src/packages/desktop
         env:
           GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
         run: bun ./script/fetch-tor.ts
+
+      # wireproxy pinned to v1.1.3 (official windtf/wireproxy release, latest stable; same line as
+      # the legacy RUNE pin). Checksum recorded from the release's published checksums.txt.
+      # x64 only: there is no linux-arm64 job.
+      - name: Stage wireproxy
+        working-directory: src/packages/desktop
+        env:
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          ASSET=wireproxy_linux_amd64.tar.gz
+          SHA256=e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c
+          curl -fsSL -o "$ASSET" "https://github.com/windtf/wireproxy/releases/download/v1.1.3/$ASSET"
+          echo "$SHA256  $ASSET" | sha256sum -c -
+          mkdir -p resources/bin
+          tar -xzf "$ASSET" wireproxy
+          mv -f wireproxy resources/bin/wireproxy-linux-x64
+          chmod +x resources/bin/wireproxy-linux-x64
+          rm -f "$ASSET"
 
       - name: Build CLI
         working-directory: src/packages/cli

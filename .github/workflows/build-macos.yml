@@ -106,12 +106,44 @@ jobs:
           GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
         run: GITHUB_SHA=HEAD bun test electron-builder.config.test.ts electron.vite.config.test.ts src/main/license/retry.test.ts
 
-      # Tor deferred on macOS: electron-builder stages resources/tor as extraResources, so the
-      # (gitignored) directory only has to exist. Do not run fetch-tor.ts here.
-      - name: Placeholder Tor directory
+      # Infinite engine gate: must pass before anything is packaged.
+      - name: Test infinite engine
+        working-directory: src/packages/desktop
         env:
           GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
-        run: mkdir -p src/packages/desktop/resources/tor
+        run: bun test src/main/infinite
+
+      # Tor deferred on macOS: electron-builder stages resources/tor as extraResources, so the
+      # (gitignored) directory only has to exist. Do not run fetch-tor.ts here. The engine finds
+      # system tor via its well-known-install/PATH candidates (binaries.ts); brew on Intel lands
+      # in /usr/local/bin, which is already in that list.
+      - name: Placeholder Tor directory and system tor
+        env:
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p src/packages/desktop/resources/tor
+          brew install tor
+          tor --version
+
+      # wireproxy pinned to v1.1.3 (official windtf/wireproxy release, latest stable; same line as
+      # the legacy RUNE pin). Checksum recorded from the release's published checksums.txt; the
+      # arch-suffixed name matches the engine's bundled layout.
+      - name: Stage wireproxy
+        working-directory: src/packages/desktop
+        env:
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          ASSET=wireproxy_darwin_amd64.tar.gz
+          SHA256=5d89742a0f381d9508d3ad828a0d300dceee24fa49015427eaff42a23f7a50bd
+          curl -fsSL -o "$ASSET" "https://github.com/windtf/wireproxy/releases/download/v1.1.3/$ASSET"
+          echo "$SHA256  $ASSET" | shasum -a 256 -c -
+          mkdir -p resources/bin
+          tar -xzf "$ASSET" wireproxy
+          mv -f wireproxy resources/bin/wireproxy-darwin-x64
+          chmod +x resources/bin/wireproxy-darwin-x64
+          rm -f "$ASSET"
 
       - name: Build CLI
         working-directory: src/packages/cli
@@ -225,7 +257,8 @@ jobs:
             "dist/Opencode-R-mac-x64-${OPENCODE_VERSION}.dmg.sha256"
 
   mac-arm64:
-    runs-on: macos-26
+    # macos-15 (arm64): the macos-26 arm64 pool kept cancelling jobs with "not acquired by Runner".
+    runs-on: macos-15
     timeout-minutes: 180
     permissions:
       contents: write
@@ -292,10 +325,44 @@ jobs:
           GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
         run: GITHUB_SHA=HEAD bun test electron-builder.config.test.ts electron.vite.config.test.ts src/main/license/retry.test.ts
 
-      - name: Placeholder Tor directory
+      # Infinite engine gate: must pass before anything is packaged.
+      - name: Test infinite engine
+        working-directory: src/packages/desktop
         env:
           GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
-        run: mkdir -p src/packages/desktop/resources/tor
+        run: bun test src/main/infinite
+
+      # Tor deferred on macOS: electron-builder stages resources/tor as extraResources, so the
+      # (gitignored) directory only has to exist. Do not run fetch-tor.ts here. The engine finds
+      # system tor via its well-known-install/PATH candidates (binaries.ts); brew on arm64 lands
+      # in /opt/homebrew/bin, which is already in that list.
+      - name: Placeholder Tor directory and system tor
+        env:
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p src/packages/desktop/resources/tor
+          brew install tor
+          tor --version
+
+      # wireproxy pinned to v1.1.3 (official windtf/wireproxy release, latest stable; same line as
+      # the legacy RUNE pin). Checksum recorded from the release's published checksums.txt; the
+      # arch-suffixed name matches the engine's bundled layout.
+      - name: Stage wireproxy
+        working-directory: src/packages/desktop
+        env:
+          GITHUB_SHA: ${{ steps.srcsha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          ASSET=wireproxy_darwin_arm64.tar.gz
+          SHA256=28d34342c48c309b628d9c06ab4efc05b82fba49821f360605c02139c02547a5
+          curl -fsSL -o "$ASSET" "https://github.com/windtf/wireproxy/releases/download/v1.1.3/$ASSET"
+          echo "$SHA256  $ASSET" | shasum -a 256 -c -
+          mkdir -p resources/bin
+          tar -xzf "$ASSET" wireproxy
+          mv -f wireproxy resources/bin/wireproxy-darwin-arm64
+          chmod +x resources/bin/wireproxy-darwin-arm64
+          rm -f "$ASSET"
 
       - name: Build CLI
         working-directory: src/packages/cli
