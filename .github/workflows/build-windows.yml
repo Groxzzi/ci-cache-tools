@@ -5,7 +5,7 @@ name: ci-windows
 # staging di repo build ini memakai GITHUB_TOKEN. Tanpa artifact store Actions.
 # Pola draft create-kosong lalu upload meniru draft workflow sesi sebelumnya;
 # langkah build meniru workflow source Windows (fork/censored untuk core,
-# fork/mac-uncensored untuk plus, termasuk zip + integrity check khusus plus).
+# fork/uncensored untuk plus, termasuk zip + integrity check khusus plus).
 
 on:
   workflow_dispatch:
@@ -59,7 +59,7 @@ jobs:
             echo "OPENCODE_R_TOKEN_EDITION=standard" >> "$GITHUB_ENV"
             echo "OPENCODE_R_PERSONA=0" >> "$GITHUB_ENV"
           elif [ "$LANE" = "plus" ]; then
-            echo "SRC_REF=fork/mac-uncensored" >> "$GITHUB_ENV"
+            echo "SRC_REF=fork/uncensored" >> "$GITHUB_ENV"
             echo "EDITION=private" >> "$GITHUB_ENV"
             echo "TOKEN_EDITION=uncensored" >> "$GITHUB_ENV"
             echo "PERSONA=1" >> "$GITHUB_ENV"
