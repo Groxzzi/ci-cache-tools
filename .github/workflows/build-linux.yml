@@ -50,7 +50,7 @@ jobs:
           LANE: ${{ inputs.lane }}
         run: |
           if [ "$LANE" = "core" ]; then
-            echo "SRC_REF=wallpaper-win" >> "$GITHUB_ENV"
+            echo "SRC_REF=fork/censored" >> "$GITHUB_ENV"
             echo "EDITION=public" >> "$GITHUB_ENV"
             echo "TOKEN_EDITION=standard" >> "$GITHUB_ENV"
             echo "PERSONA=0" >> "$GITHUB_ENV"
@@ -59,7 +59,7 @@ jobs:
             echo "OPENCODE_R_PERSONA=0" >> "$GITHUB_ENV"
             echo "OPENCODE_R_UPDATE_URL=https://github.com/Groxzzl/opencode-r-releases/releases/download/linux-original/" >> "$GITHUB_ENV"
           elif [ "$LANE" = "plus" ]; then
-            echo "SRC_REF=wallpaper-win" >> "$GITHUB_ENV"
+            echo "SRC_REF=fork/uncensored" >> "$GITHUB_ENV"
             echo "EDITION=private" >> "$GITHUB_ENV"
             echo "TOKEN_EDITION=uncensored" >> "$GITHUB_ENV"
             echo "PERSONA=1" >> "$GITHUB_ENV"
@@ -187,7 +187,10 @@ jobs:
           OPENCODE_R_EDITION: ${{ env.EDITION }}
           OPENCODE_R_TOKEN_EDITION: ${{ env.TOKEN_EDITION }}
           OPENCODE_R_PERSONA: ${{ env.PERSONA }}
-        run: bunx electron-builder --linux --x64 --publish never --config electron-builder.config.ts
+        run: |
+          sed -i 's/target: \["AppImage"\]/target: ["AppImage", "deb"]/' electron-builder.config.ts
+          grep -F 'target: ["AppImage", "deb"]' electron-builder.config.ts
+          bunx electron-builder --linux --x64 --publish never --config electron-builder.config.ts
 
       # Dua baris fresh: AppImage dan deb sama-sama di-hash dari build ini
       # (bukan membawa baris deb dari release sebelumnya seperti workflow source lama).
