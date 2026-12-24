@@ -190,6 +190,12 @@ jobs:
         run: |
           sed -i 's/target: \["AppImage"\]/target: ["AppImage", "deb"]/' electron-builder.config.ts
           grep -F 'target: ["AppImage", "deb"]' electron-builder.config.ts
+          bun -e 'const fs=require("fs"); const p="electron-builder.config.ts"; let s=fs.readFileSync(p,"utf8"); s=s.replace("Opencode-R-${os}-${arch}-${version}.${ext}","Opencode-R-${os}-${arch}.${ext}"); fs.writeFileSync(p,s)'
+          grep -F 'artifactName: "Opencode-R-${os}-${arch}.${ext}"' electron-builder.config.ts
+          if [ ! -f resources/ai.opencode.desktop.metainfo.xml ]; then bun ./script/copy-metainfo.ts prod; fi
+          cp resources/ai.opencode.desktop.metainfo.xml resources/ai.opencode.r.metainfo.xml
+          sed -i 's/ai\.opencode\.desktop/ai.opencode.r/g' resources/ai.opencode.r.metainfo.xml
+          grep -F '<id>ai.opencode.r</id>' resources/ai.opencode.r.metainfo.xml
           bunx electron-builder --linux --x64 --publish never --config electron-builder.config.ts
 
       # Dua baris fresh: AppImage dan deb sama-sama di-hash dari build ini
